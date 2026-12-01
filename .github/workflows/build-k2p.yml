@@ -24,7 +24,8 @@ jobs:
       - name: Clone Padavan Source
         run: |
           rm -rf padavan-4.4
-          git clone https://github.com
+          git clone --depth=1 \
+          https://github.com
 
       - name: Apply Customizations
         run: |
