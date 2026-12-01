@@ -22,11 +22,11 @@ jobs:
           patch pkg-config rsync scons tar texinfo u-boot-tools util-linux wget zlib1g-dev
 
       - name: Clone Padavan Source
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           rm -rf padavan-4.4
-          REPO_URL="https://github.com"
-          REPO_PATH="hanwckf/padavan-4.4.git"
-          git clone --depth=1 "${REPO_URL}${REPO_PATH}"
+          gh repo clone hanwckf/padavan-4.4 -- --depth=1
 
       - name: Apply Customizations
         run: |
