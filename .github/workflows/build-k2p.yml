@@ -48,6 +48,7 @@ jobs:
         run: |
           TOOLCHAIN_PATH=$(realpath padavan-4.4/toolchain-mipsel/toolchain-4.4.x)
           cd padavan-4.4/trunk
+          cp configs/templates/K2P.config .config
           sed -i "s|^CONFIG_TOOLCHAIN_DIR=.*|CONFIG_TOOLCHAIN_DIR=$TOOLCHAIN_PATH|g" .config
           ./clear_tree
           fakeroot ./build_firmware K2P
