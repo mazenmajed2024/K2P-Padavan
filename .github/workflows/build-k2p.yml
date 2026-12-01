@@ -24,8 +24,9 @@ jobs:
       - name: Clone Padavan Source
         run: |
           rm -rf padavan-4.4
-          git clone --depth=1 \
-          https://github.com
+          REPO_URL="https://github.com/"
+          REPO_PATH="hanwckf/padavan-4.4.git"
+          git clone --depth=1 "${REPO_URL}${REPO_PATH}"
 
       - name: Apply Customizations
         run: |
