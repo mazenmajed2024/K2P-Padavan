@@ -24,7 +24,7 @@ jobs:
       - name: Clone Padavan Source
         run: |
           rm -rf padavan-4.4
-          REPO_URL="https://github.com/"
+          REPO_URL="https://github.com"
           REPO_PATH="hanwckf/padavan-4.4.git"
           git clone --depth=1 "${REPO_URL}${REPO_PATH}"
 
@@ -41,14 +41,16 @@ jobs:
 
       - name: Build Toolchain
         run: |
-          cd padavan-4.4/toolchain
-          ./build_toolchain.sh
+          cd padavan-4.4/toolchain-mipsel
+          ./clean_sources
+          ./build_toolchain
 
       - name: Build Firmware K2P
         run: |
           cd padavan-4.4/trunk
           cp configs/templates/K2P.config .config
-          ./build_firmware.sh
+          ./clear_tree
+          ./build_firmware
 
       - name: Upload Firmware Artifact
         uses: actions/upload-artifact@v4
