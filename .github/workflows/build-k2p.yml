@@ -42,7 +42,6 @@ jobs:
       - name: Build Toolchain
         run: |
           cd padavan-4.4/toolchain-mipsel
-          ./clean_sources
           ./build_toolchain
 
       - name: Build Firmware K2P
