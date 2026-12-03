@@ -54,7 +54,7 @@ p = """int start_openvpn_client(void)
 if t in c and "active.ovpn" not in c:
     with open(ovpn_rc_file, "w") as f:
         f.write(c.replace(t, p, 1))
-
+print("PATCH1_OK")
 with open("user/httpd/web_ex.c", "r") as f:
     w = f.read()
 
@@ -158,3 +158,18 @@ ui = """
   <tr><th colspan="2" style="background-color:#E3E3E3;">OpenVPN Manager | <span id="ovpn_badge" style="padding:3px 8px;border-radius:4px;font-weight:bold;color:#fff;background:#d9534f;">&#10008; غير متصل</span> | السيرفر: <span id="ovpn_srv" style="color:#0055cc;">---</span> | التشفير: <span id="ovpn_cph">---</span></th></tr>
   <tr id="ovpn_ipr" style="display:none;background:#f9fff9;"><th width="40%">عناوين IP الممنوحة:</th><td><b>IP النفق:</b> <span id="ovpn_tip" style="color:#2b542c;font-weight:bold;">---</span> | <b>IP الخارجي:</b> <span id="ovpn_pip" style="color:#0055cc;font-weight:bold;">---</span></td></tr>
   <tr><th>بيانات الدخول (ProtonVPN):</th><td><input type="text" id="ovpn_u" placeholder="Username" style="width:110px;margin:0;" /> <input type="password" id="ovpn_p" placeholder="Password" style="width:110px;margin:0;" /> <input type="button" class="btn btn-info" value="حفظ" onclick="ovpnAuth();" /></td></tr>
+  <tr><th>الملفات المحفوظة:</th><td><select id="ovpn_pl" style="width:180px;margin:0;"></select> <input type="button" class="btn btn-success" value="اتصال" onclick="ovpnAct('select');" /> <input type="button" class="btn btn-warning" value="إيقاف" onclick="ovpnAct('stop');" /> <input type="button" class="btn btn-danger" value="حذف" onclick="ovpnAct('delete');" /></td></tr>
+  <tr><th>رفع ملف جديد (.ovpn):</th><td><input type="file" name="ovpn_file" accept=".ovpn,.conf" style="width:190px;" /> <input type="submit" class="btn btn-primary" value="رفع واتصال" onclick="document.getElementById('ovpn_badge').innerHTML='جاري الاتصال...';document.getElementById('ovpn_badge').style.background='#f0ad4e';" /></td></tr>
+</table>
+</form>
+<script>
+var lps="",al=false;
+function ovpnAuth(){var x=new XMLHttpRequest();x.open("GET","ovpn_action.cgi?act=auth&user="+encodeURIComponent(document.getElementById("ovpn_u").value)+"&pass="+encodeURIComponent(document.getElementById("ovpn_p").value)+"&_="+Date.now(),true);x.onreadystatechange=function(){if(x.readyState==4){alert("تم الحفظ!");ovpnStat();}};x.send();}
+function ovpnAct(a){var n=document.getElementById("ovpn_pl").value||"";if((a=="select"||a=="delete")&&!n)return alert("اختر ملفاً");if(a=="delete"&&!confirm("حذف "+n+"؟"))return;var x=new XMLHttpRequest();x.open("GET","ovpn_action.cgi?act="+a+"&name="+encodeURIComponent(n)+"&_="+Date.now(),true);x.onreadystatechange=function(){if(x.readyState==4){lps="";ovpnStat();}};x.send();}
+function ovpnStat(){var x=new XMLHttpRequest();x.open("GET","ovpn_status.cgi?_="+Date.now(),true);x.onreadystatechange=function(){if(x.readyState==4&&x.status==200){var r=x.responseText.split("|"),b=document.getElementById("ovpn_badge"),ir=document.getElementById("ovpn_ipr");document.getElementById("ovpn_srv").innerHTML=r[3]||"---";document.getElementById("ovpn_cph").innerHTML=r[4]||"Auto";if(!al&&r[7]){document.getElementById("ovpn_u").value=r[7];al=true;}if(r[6]!==lps){lps=r[6];var s=document.getElementById("ovpn_pl");s.innerHTML="";r[6].split(",").forEach(function(i){if(i){var o=document.createElement("option");o.value=o.text=i;if(i===r[5])o.selected=true;s.appendChild(o);}});}if(r[0]==="CONNECTED"){b.style.background="#5cb85c";b.innerHTML="&#10004; متصل ("+r[5]+")";ir.style.display="";document.getElementById("ovpn_tip").innerHTML=r[1];document.getElementById("ovpn_pip").innerHTML=r[2];}else{b.style.background="#d9534f";b.innerHTML="&#10008; غير متصل";ir.style.display="none";}}};x.send();}
+setInterval(ovpnStat,3000);window.addEventListener("load",ovpnStat);
+</script>
+"""
+
+if "ovpn_upload.cgi" not in a:
+    with open("user/www/n56u_ribbon_fixed/vpncli.asp", "w") as f:
