@@ -12,21 +12,22 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y git unzip libtool-bin curl cmake gperf gawk flex bison nano python3-docutils gettext autopoint sed build-essential pkg-config zlib1g-dev libgmp3-dev libmpc-dev libmpfr-dev texinfo python3
 
-      - name: Clone Padavan Source (hanwckf/rt-n56u)
+      - name: Clone Padavan Source
         run: |
-          git clone --depth=1 https://github.com padavan
+          REPO_URL="https://gitlab.com"
+          git clone --depth=1 "$REPO_URL" padavan
 
-      - name: Cache Toolchain (Speeds up future builds to ~4 mins)
+      - name: Cache Toolchain
         id: cache-toolchain
         uses: actions/cache@v4
         with:
-          path: padavan/toolchain-mipsel/out
-          key: toolchain-mipsel-k2p-v1
+          path: padavan/toolchain/out
+          key: toolchain-ng-k2p-v1
 
       - name: Build Toolchain (Skipped if cached)
         if: steps.cache-toolchain.outputs.cache-hit != 'true'
-        working-directory: padavan/toolchain-mipsel
-        run: ./build_toolchain
+        working-directory: padavan/toolchain
+        run: ./build_toolchain.sh
 
       - name: Update OpenVPN Makefile to 2.6.12
         working-directory: padavan/trunk
@@ -89,7 +90,7 @@ jobs:
           		IFCONFIG=/sbin/ifconfig \
           		ROUTE=/sbin/route \
           		NETSTAT=/bin/netstat \
-          		IPROUTE=/sbin/ip \
+          		IPROUTE=/bin/ip \
           	)
 
           clean:
@@ -240,3 +241,6 @@ jobs:
           		doSystem("rm -rf /etc/openvpn/client/* /tmp/ovpn_pub_ip");
           		doSystem("nvram set vpnc_enable=0 && nvram commit");
           	}
+          	fprintf(stream, "OK");
+          }
+
