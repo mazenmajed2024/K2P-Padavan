@@ -1,4 +1,4 @@
-name: Build Padavan K2P OpenVPN 2.6 Multi-Profile
+name: Build Padavan K2P OpenVPN 2.6 Full-Auth
 
 on:
   workflow_dispatch:
@@ -106,20 +106,20 @@ jobs:
           	$(ROMFSINST) -p +x $(SRC_NAME)/src/openvpn/openvpn /usr/sbin/openvpn
           EOF
 
-      - name: Patch NTP, Multi-Profile Manager, Smart Cipher & Live Status
+      - name: Patch NTP, Multi-Profile, User/Pass Auth (ProtonVPN) & Live Status
         working-directory: padavan/trunk
         run: |
-          python3 -c '
+          python3 - << 'PYEOF'
           # 1. Set Google & Windows NTP servers as default in defaults.h
           with open("user/shared/defaults.h", "r") as f:
               def_code = f.read()
 
-          def_code = def_code.replace("\"pool.ntp.org\"", "\"://google.com\"")
-          def_code = def_code.replace("\"0.pool.ntp.org\"", "\"://windows.com\"")
+          def_code = def_code.replace('"pool.ntp.org"', '"://google.com"')
+          def_code = def_code.replace('"0.pool.ntp.org"', '"://windows.com"')
           with open("user/shared/defaults.h", "w") as f:
               f.write(def_code)
 
-          # 2. Patch openvpn.c for NTP sync & Smart Cipher Detection on active profile
+          # 2. Patch openvpn.c for NTP sync, auth-user-pass binding & Smart Cipher Detection
           with open("user/rc/openvpn.c", "r") as f:
               code = f.read()
 
@@ -137,6 +137,12 @@ jobs:
           		mkdir_if_none(OVPN_DIR, 0755);
           		doSystem("cp -f /etc/storage/openvpn/client/active.ovpn %s", OVPN_CLIENT_CONF);
 
+          		if (f_exists("/etc/storage/openvpn/client/auth.txt")) {
+          			doSystem("cp -f /etc/storage/openvpn/client/auth.txt %s/auth.txt", OVPN_DIR);
+          			doSystem("chmod 600 %s/auth.txt", OVPN_DIR);
+          			doSystem("sed -i \\"s|^auth-user-pass.*|auth-user-pass %s/auth.txt|\\\" %s", OVPN_DIR, OVPN_CLIENT_CONF);
+          		}
+
           		fp_in = fopen(OVPN_CLIENT_CONF, "r");
           		if (fp_in) {
           			while (fgets(line, sizeof(line), fp_in)) {
@@ -152,7 +158,7 @@ jobs:
 
           		fp_ovpn = fopen(OVPN_CLIENT_CONF, "a");
           		if (fp_ovpn) {
-          			fprintf(fp_ovpn, "\\n# Smart Auto-Cipher & VPN Gate Compatibility\\n");
+          			fprintf(fp_ovpn, "\\n# Smart Auto-Cipher & Compatibility\\n");
           			if (!has_data_ciphers) {
           				if (strlen(detected_cipher) > 0) {
           					fprintf(fp_ovpn, "data-ciphers %s:AES-256-GCM:AES-128-GCM:CHACHA20-POLY1305:AES-256-CBC:AES-128-CBC:BF-CBC\\n", detected_cipher);
@@ -174,7 +180,7 @@ jobs:
               with open("user/rc/openvpn.c", "w") as f:
                   f.write(code)
 
-          # 3. Patch httpd web server for Multi-Profile Upload, Switch, Delete & Live Status
+          # 3. Patch httpd web server
           with open("user/httpd/web_ex.c", "r") as f:
               web_code = f.read()
 
@@ -189,11 +195,11 @@ jobs:
           		len -= strlen(buf);
           		if ((p = strstr(buf, "filename=\\""))) {
           			p += 10;
-          			if ((q = strchr(p, \x27"\x27))) {
+          			if ((q = strchr(p, '"'))) {
           				*q = 0;
           				strncpy(filename, p, sizeof(filename) - 1);
           				for (char *c = filename; *c; c++) {
-          					if (*c == \x27 \x27 || *c == \x27/\x27 || *c == \x27\\\\\x27) *c = \x27_\x27;
+          					if (*c == ' ' || *c == '/' || *c == '\\\\') *c = '_';
           				}
           			}
           		}
@@ -218,30 +224,32 @@ jobs:
           	}
           }
 
+          static void url_decode_str(char *dst, const char *src)
+          {
+          	char a, b;
+          	while (*src) {
+          		if ((*src == '%') && ((a = src[1]) && (b = src[2])) && (isxdigit(a) && isxdigit(b))) {
+          			if (a >= 'a') a -= 'a'-'A';
+          			if (a >= 'A') a -= ('A' - 10); else a -= '0';
+          			if (b >= 'a') b -= 'a'-'A';
+          			if (b >= 'A') b -= ('A' - 10); else b -= '0';
+          			*dst++ = 16*a+b;
+          			src+=3;
+          		} else if (*src == '+') {
+          			*dst++ = ' ';
+          			src++;
+          		} else {
+          			*dst++ = *src++;
+          		}
+          	}
+          	*dst++ = '\\0';
+          }
+
           static void do_ovpn_action_cgi(char *url, FILE *stream)
           {
           	char *query = getenv("QUERY_STRING");
-          	char act[32] = {0}, name[128] = {0};
+          	char act[32] = {0}, raw_name[128] = {0}, name[128] = {0};
+          	char raw_user[128] = {0}, raw_pass[128] = {0}, user[128] = {0}, pass[128] = {0};
           	if (query) {
           		char *p_act = strstr(query, "act=");
           		char *p_name = strstr(query, "name=");
-          		if (p_act) sscanf(p_act + 4, "%31[^&]", act);
-          		if (p_name) sscanf(p_name + 5, "%127[^&]", name);
-          	}
-          	if (strcmp(act, "select") == 0 && strlen(name) > 0) {
-          		doSystem("killall -q openvpn");
-          		doSystem("rm -rf /etc/openvpn/client/* /tmp/ovpn_pub_ip");
-          		doSystem("cp -f \\"/etc/storage/openvpn/profiles/%s\\" /etc/storage/openvpn/client/active.ovpn", name);
-          		doSystem("echo \\"%s\\" > /etc/storage/openvpn/client/active_name", name);
-          		doSystem("mtd_storage.sh save");
-          		doSystem("nvram set vpnc_enable=1 && nvram set vpnc_type=2 && nvram commit");
-          		doSystem("restart_vpncli &");
-          	} else if (strcmp(act, "delete") == 0 && strlen(name) > 0) {
-          		doSystem("rm -f \\"/etc/storage/openvpn/profiles/%s\\"", name);
-          		doSystem("mtd_storage.sh save");
-          	} else if (strcmp(act, "stop") == 0) {
-          		doSystem("killall -q openvpn");
-          		doSystem("rm -rf /etc/openvpn/client/* /tmp/ovpn_pub_ip");
-          		doSystem("nvram set vpnc_enable=0 && nvram commit");
-          	}
-          	fprintf(stream, "OK");
