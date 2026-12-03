@@ -1,253 +1,157 @@
-# 1. Set Google & Windows NTP servers as default in defaults.h
 with open("user/shared/defaults.h", "r") as f:
-    def_code = f.read()
-
-def_code = def_code.replace('"pool.ntp.org"', '"://google.com"')
-def_code = def_code.replace('"0.pool.ntp.org"', '"://windows.com"')
+    d = f.read().replace('"pool.ntp.org"', '"://google.com"').replace('"0.pool.ntp.org"', '"://windows.com"')
 with open("user/shared/defaults.h", "w") as f:
-    f.write(def_code)
+    f.write(d)
 
-# 2. Patch openvpn.c for NTP sync, auth-user-pass binding & Smart Cipher Detection
 with open("user/rc/openvpn.c", "r") as f:
-    code = f.read()
+    c = f.read()
 
-target = "int start_openvpn_client(void)\n{"
-patch = """int start_openvpn_client(void)
+t = "int start_openvpn_client(void)\n{"
+p = """int start_openvpn_client(void)
 {
 	if (f_exists("/etc/storage/openvpn/client/active.ovpn")) {
-		FILE *fp_ovpn, *fp_in;
-		char line[512], detected_cipher[128] = {0};
-		int has_data_ciphers = 0;
-
+		FILE *fo, *fi;
+		char ln[512], cph[128] = {0};
+		int has_dc = 0;
 		doSystem("ntpd -n -q -p ://google.com -p ://windows.com &");
-
 		doSystem("rm -rf %s/*", OVPN_DIR);
 		mkdir_if_none(OVPN_DIR, 0755);
 		doSystem("cp -f /etc/storage/openvpn/client/active.ovpn %s", OVPN_CLIENT_CONF);
-
 		if (f_exists("/etc/storage/openvpn/client/auth.txt")) {
-			doSystem("cp -f /etc/storage/openvpn/client/auth.txt %s/auth.txt", OVPN_DIR);
-			doSystem("chmod 600 %s/auth.txt", OVPN_DIR);
+			doSystem("cp -f /etc/storage/openvpn/client/auth.txt %s/auth.txt && chmod 600 %s/auth.txt", OVPN_DIR, OVPN_DIR);
 			doSystem("sed -i \\"s|^auth-user-pass.*|auth-user-pass %s/auth.txt|\\\" %s", OVPN_DIR, OVPN_CLIENT_CONF);
 		}
-
-		fp_in = fopen(OVPN_CLIENT_CONF, "r");
-		if (fp_in) {
-			while (fgets(line, sizeof(line), fp_in)) {
-				if (strncmp(line, "cipher ", 7) == 0) {
-					sscanf(line + 7, "%127s", detected_cipher);
-				}
-				if (strncmp(line, "data-ciphers ", 13) == 0) {
-					has_data_ciphers = 1;
-				}
+		fi = fopen(OVPN_CLIENT_CONF, "r");
+		if (fi) {
+			while (fgets(ln, sizeof(ln), fi)) {
+				if (strncmp(ln, "cipher ", 7) == 0) sscanf(ln + 7, "%127s", cph);
+				if (strncmp(ln, "data-ciphers ", 13) == 0) has_dc = 1;
 			}
-			fclose(fp_in);
+			fclose(fi);
 		}
-
-		fp_ovpn = fopen(OVPN_CLIENT_CONF, "a");
-		if (fp_ovpn) {
-			fprintf(fp_ovpn, "\\n# Smart Auto-Cipher & Compatibility\\n");
-			if (!has_data_ciphers) {
-				if (strlen(detected_cipher) > 0) {
-					fprintf(fp_ovpn, "data-ciphers %s:AES-256-GCM:AES-128-GCM:CHACHA20-POLY1305:AES-256-CBC:AES-128-CBC:BF-CBC\\n", detected_cipher);
-					fprintf(fp_ovpn, "data-ciphers-fallback %s\\n", detected_cipher);
-				} else {
-					fprintf(fp_ovpn, "data-ciphers AES-256-GCM:AES-128-GCM:CHACHA20-POLY1305:AES-256-CBC:AES-128-CBC:BF-CBC\\n");
-					fprintf(fp_ovpn, "data-ciphers-fallback AES-128-CBC\\n");
-				}
+		fo = fopen(OVPN_CLIENT_CONF, "a");
+		if (fo) {
+			if (!has_dc) {
+				if (strlen(cph) > 0) fprintf(fo, "\\ndata-ciphers %s:AES-256-GCM:AES-128-GCM:CHACHA20-POLY1305:AES-256-CBC:AES-128-CBC:BF-CBC\\ndata-ciphers-fallback %s\\n", cph, cph);
+				else fprintf(fo, "\\ndata-ciphers AES-256-GCM:AES-128-GCM:CHACHA20-POLY1305:AES-256-CBC:AES-128-CBC:BF-CBC\\ndata-ciphers-fallback AES-128-CBC\\n");
 			}
-			fprintf(fp_ovpn, "tls-version-min 1.0\\n");
-			fclose(fp_ovpn);
+			fprintf(fo, "tls-version-min 1.0\\n");
+			fclose(fo);
 		}
 		chmod(OVPN_CLIENT_CONF, 0600);
 		return eval("/usr/sbin/openvpn", "--daemon", "openvpn-cli", "--cd", OVPN_DIR, "--config", OVPN_CLIENT_CONF);
 	}"""
 
-if target in code and "active.ovpn" not in code:
-    code = code.replace(target, patch, 1)
+if t in c and "active.ovpn" not in c:
     with open("user/rc/openvpn.c", "w") as f:
-        f.write(code)
+        f.write(c.replace(t, p, 1))
 
-# 3. Patch httpd web server
 with open("user/httpd/web_ex.c", "r") as f:
-    web_code = f.read()
+    w = f.read()
 
-upload_and_status_handler = """
-static void do_ovpn_upload_post(char *url, FILE *stream, int len, char *boundary)
-{
-	char buf[1024], filename[128] = "profile.ovpn", filepath[256], *p, *q;
-	FILE *fp;
-	int n;
+wh = """
+static void do_ovpn_upload_post(char *url, FILE *stream, int len, char *boundary) {
+	char buf[1024], fn[128] = "profile.ovpn", fpth[256], *p, *q;
+	FILE *fp; int n;
 	doSystem("mkdir -p /etc/storage/openvpn/profiles /etc/storage/openvpn/client");
 	while (len > 0 && fgets(buf, sizeof(buf), stream)) {
 		len -= strlen(buf);
 		if ((p = strstr(buf, "filename=\\""))) {
 			p += 10;
 			if ((q = strchr(p, '"'))) {
-				*q = 0;
-				strncpy(filename, p, sizeof(filename) - 1);
-				for (char *c = filename; *c; c++) {
-					if (*c == ' ' || *c == '/' || *c == '\\\\') *c = '_';
-				}
+				*q = 0; strncpy(fn, p, sizeof(fn) - 1);
+				for (char *c = fn; *c; c++) if (*c == ' ' || *c == '/' || *c == '\\\\') *c = '_';
 			}
 		}
 		if (strcmp(buf, "\\r\\n") == 0 || strcmp(buf, "\\n") == 0) break;
 	}
-	snprintf(filepath, sizeof(filepath), "/etc/storage/openvpn/profiles/%s", filename);
-	fp = fopen(filepath, "w");
-	if (fp) {
-		while (len > 0 && (n = fread(buf, 1, (len < sizeof(buf)) ? len : sizeof(buf), stream)) > 0) {
-			fwrite(buf, 1, n, fp);
-			len -= n;
-		}
+	snprintf(fpth, sizeof(fpth), "/etc/storage/openvpn/profiles/%s", fn);
+	if ((fp = fopen(fpth, "w"))) {
+		while (len > 0 && (n = fread(buf, 1, (len < sizeof(buf)) ? len : sizeof(buf), stream)) > 0) { fwrite(buf, 1, n, fp); len -= n; }
 		fclose(fp);
-		doSystem("sed -i \\"/^--/d; /^Content-Disposition/d; /^Content-Type/d\\" \\"%s\\"", filepath);
-		doSystem("killall -q openvpn");
-		doSystem("rm -rf /etc/openvpn/client/* /tmp/ovpn_pub_ip");
-		doSystem("cp -f \\"%s\\" /etc/storage/openvpn/client/active.ovpn", filepath);
-		doSystem("echo \\"%s\\" > /etc/storage/openvpn/client/active_name", filename);
-		doSystem("mtd_storage.sh save");
-		doSystem("nvram set vpnc_enable=1 && nvram set vpnc_type=2 && nvram commit");
-		doSystem("restart_vpncli &");
+		doSystem("sed -i \\"/^--/d; /^Content-Disposition/d; /^Content-Type/d\\" \\"%s\\"", fpth);
+		doSystem("killall -q openvpn; rm -rf /etc/openvpn/client/* /tmp/ovpn_pub_ip");
+		doSystem("cp -f \\"%s\\" /etc/storage/openvpn/client/active.ovpn && echo \\"%s\\" > /etc/storage/openvpn/client/active_name", fpth, fn);
+		doSystem("mtd_storage.sh save && nvram set vpnc_enable=1 && nvram set vpnc_type=2 && nvram commit && restart_vpncli &");
 	}
 }
-
-static void url_decode_str(char *dst, const char *src)
-{
+static void udec(char *d, const char *s) {
 	char a, b;
-	while (*src) {
-		if ((*src == '%') && ((a = src[1]) && (b = src[2])) && (isxdigit(a) && isxdigit(b))) {
-			if (a >= 'a') a -= 'a'-'A';
-			if (a >= 'A') a -= ('A' - 10); else a -= '0';
-			if (b >= 'a') b -= 'a'-'A';
-			if (b >= 'A') b -= ('A' - 10); else b -= '0';
-			*dst++ = 16*a+b;
-			src+=3;
-		} else if (*src == '+') {
-			*dst++ = ' ';
-			src++;
-		} else {
-			*dst++ = *src++;
-		}
+	while (*s) {
+		if ((*s == '%') && ((a = s[1]) && (b = s[2])) && (isxdigit(a) && isxdigit(b))) {
+			a = (a >= 'a') ? a - 87 : ((a >= 'A') ? a - 55 : a - 48);
+			b = (b >= 'a') ? b - 87 : ((b >= 'A') ? b - 55 : b - 48);
+			*d++ = 16 * a + b; s += 3;
+		} else if (*s == '+') { *d++ = ' '; s++; } else { *d++ = *s++; }
 	}
-	*dst++ = '\\0';
+	*d = 0;
 }
-
-static void do_ovpn_action_cgi(char *url, FILE *stream)
-{
-	char *query = getenv("QUERY_STRING");
-	char act[32] = {0}, raw_name[128] = {0}, name[128] = {0};
-	char raw_user[128] = {0}, raw_pass[128] = {0}, user[128] = {0}, pass[128] = {0};
-	if (query) {
-		char *p_act = strstr(query, "act=");
-		char *p_name = strstr(query, "name=");
-		char *p_user = strstr(query, "user=");
-		char *p_pass = strstr(query, "pass=");
-		if (p_act) sscanf(p_act + 4, "%31[^&]", act);
-		if (p_name) sscanf(p_name + 5, "%127[^&]", raw_name);
-		if (p_user) sscanf(p_user + 5, "%127[^&]", raw_user);
-		if (p_pass) sscanf(p_pass + 5, "%127[^&]", raw_pass);
-		url_decode_str(name, raw_name);
-		url_decode_str(user, raw_user);
-		url_decode_str(pass, raw_pass);
+static void do_ovpn_action_cgi(char *url, FILE *stream) {
+	char *q = getenv("QUERY_STRING"), act[32] = {0}, rn[128] = {0}, nm[128] = {0}, ru[128] = {0}, rp[128] = {0}, u[128] = {0}, pw[128] = {0};
+	if (q) {
+		char *pa = strstr(q, "act="), *pn = strstr(q, "name="), *pu = strstr(q, "user="), *pp = strstr(q, "pass=");
+		if (pa) sscanf(pa + 4, "%31[^&]", act);
+		if (pn) { sscanf(pn + 5, "%127[^&]", rn); udec(nm, rn); }
+		if (pu) { sscanf(pu + 5, "%127[^&]", ru); udec(u, ru); }
+		if (pp) { sscanf(pp + 5, "%127[^&]", rp); udec(pw, rp); }
 	}
-	if (strcmp(act, "auth") == 0) {
+	if (!strcmp(act, "auth")) {
 		doSystem("mkdir -p /etc/storage/openvpn/client");
-		if (strlen(user) > 0) {
-			FILE *fa = fopen("/etc/storage/openvpn/client/auth.txt", "w");
-			if (fa) {
-				fprintf(fa, "%s\\n%s\\n", user, pass);
-				fclose(fa);
-			}
-		} else {
-			unlink("/etc/storage/openvpn/client/auth.txt");
-		}
-		doSystem("mtd_storage.sh save");
-		doSystem("restart_vpncli &");
-	} else if (strcmp(act, "select") == 0 && strlen(name) > 0) {
-		doSystem("killall -q openvpn");
-		doSystem("rm -rf /etc/openvpn/client/* /tmp/ovpn_pub_ip");
-		doSystem("cp -f \\"/etc/storage/openvpn/profiles/%s\\" /etc/storage/openvpn/client/active.ovpn", name);
-		doSystem("echo \\"%s\\" > /etc/storage/openvpn/client/active_name", name);
-		doSystem("mtd_storage.sh save");
-		doSystem("nvram set vpnc_enable=1 && nvram set vpnc_type=2 && nvram commit");
-		doSystem("restart_vpncli &");
-	} else if (strcmp(act, "delete") == 0 && strlen(name) > 0) {
-		doSystem("rm -f \\"/etc/storage/openvpn/profiles/%s\\"", name);
-		doSystem("mtd_storage.sh save");
-	} else if (strcmp(act, "stop") == 0) {
-		doSystem("killall -q openvpn");
-		doSystem("rm -rf /etc/openvpn/client/* /tmp/ovpn_pub_ip");
-		doSystem("nvram set vpnc_enable=0 && nvram commit");
+		if (strlen(u) > 0) { FILE *fa = fopen("/etc/storage/openvpn/client/auth.txt", "w"); if (fa) { fprintf(fa, "%s\\n%s\\n", u, pw); fclose(fa); } }
+		else unlink("/etc/storage/openvpn/client/auth.txt");
+		doSystem("mtd_storage.sh save && restart_vpncli &");
+	} else if (!strcmp(act, "select") && strlen(nm) > 0) {
+		doSystem("killall -q openvpn; rm -rf /etc/openvpn/client/* /tmp/ovpn_pub_ip");
+		doSystem("cp -f \\"/etc/storage/openvpn/profiles/%s\\" /etc/storage/openvpn/client/active.ovpn && echo \\"%s\\" > /etc/storage/openvpn/client/active_name", nm, nm);
+		doSystem("mtd_storage.sh save && nvram set vpnc_enable=1 && nvram set vpnc_type=2 && nvram commit && restart_vpncli &");
+	} else if (!strcmp(act, "delete") && strlen(nm) > 0) {
+		doSystem("rm -f \\"/etc/storage/openvpn/profiles/%s\\" && mtd_storage.sh save", nm);
+	} else if (!strcmp(act, "stop")) {
+		doSystem("killall -q openvpn; rm -rf /etc/openvpn/client/* /tmp/ovpn_pub_ip; nvram set vpnc_enable=0 && nvram commit");
 	}
 	fprintf(stream, "OK");
 }
-
-static void do_ovpn_status_cgi(char *url, FILE *stream)
-{
-	FILE *fp;
-	char tun_ip[64] = {0}, pub_ip[64] = {0}, srv[128] = {0}, cipher[64] = {0}, active_name[128] = {0}, plist[1024] = {0}, saved_user[128] = {0};
-
-	fp = popen("ip -4 addr show tun0 2>/dev/null | awk '/inet / {print $2}' | cut -d/ -f1", "r");
-	if (fp) { fgets(tun_ip, sizeof(tun_ip), fp); pclose(fp); }
-	tun_ip[strcspn(tun_ip, "\\r\\n")] = 0;
-
-	fp = popen("awk '/^remote / {print $2\":\"$3; exit}' /etc/storage/openvpn/client/active.ovpn 2>/dev/null", "r");
-	if (fp) { fgets(srv, sizeof(srv), fp); pclose(fp); }
-	srv[strcspn(srv, "\\r\\n")] = 0;
-	if (strlen(srv) == 0) strcpy(srv, "---");
-
-	fp = popen("awk '/^(cipher|data-ciphers) / {print $2; exit}' /etc/storage/openvpn/client/active.ovpn 2>/dev/null", "r");
-	if (fp) { fgets(cipher, sizeof(cipher), fp); pclose(fp); }
-	cipher[strcspn(cipher, "\\r\\n")] = 0;
-	if (strlen(cipher) == 0) strcpy(cipher, "Auto");
-
-	fp = fopen("/etc/storage/openvpn/client/active_name", "r");
-	if (fp) { fgets(active_name, sizeof(active_name), fp); fclose(fp); }
-	active_name[strcspn(active_name, "\\r\\n")] = 0;
-
-	fp = fopen("/etc/storage/openvpn/client/auth.txt", "r");
-	if (fp) { fgets(saved_user, sizeof(saved_user), fp); fclose(fp); }
-	saved_user[strcspn(saved_user, "\\r\\n")] = 0;
-
-	fp = popen("ls -1 /etc/storage/openvpn/profiles/ 2>/dev/null | tr '\\n' ','", "r");
-	if (fp) { fgets(plist, sizeof(plist), fp); pclose(fp); }
-
-	if (strlen(tun_ip) > 6) {
-		if (!f_exists("/tmp/ovpn_pub_ip")) {
-			doSystem("curl -s --interface tun0 --max-time 4 https://ipify.org > /tmp/ovpn_pub_ip &");
-		}
-		fp = fopen("/tmp/ovpn_pub_ip", "r");
-		if (fp) { fgets(pub_ip, sizeof(pub_ip), fp); fclose(fp); }
-		pub_ip[strcspn(pub_ip, "\\r\\n")] = 0;
-		if (strlen(pub_ip) < 7) strcpy(pub_ip, "جاري الجلب...");
-
-		fprintf(stream, "CONNECTED|%s|%s|%s|%s|%s|%s|%s", tun_ip, pub_ip, srv, cipher, active_name, plist, saved_user);
+static void do_ovpn_status_cgi(char *url, FILE *stream) {
+	FILE *fp; char tip[64] = {0}, pip[64] = {0}, srv[128] = {0}, cph[64] = {0}, an[128] = {0}, pl[1024] = {0}, su[128] = {0};
+	if ((fp = popen("ip -4 addr show tun0 2>/dev/null | awk '/inet / {print $2}' | cut -d/ -f1", "r"))) { fgets(tip, sizeof(tip), fp); pclose(fp); }
+	if ((fp = popen("awk '/^remote / {print $2\":\"$3; exit}' /etc/storage/openvpn/client/active.ovpn 2>/dev/null", "r"))) { fgets(srv, sizeof(srv), fp); pclose(fp); }
+	if ((fp = popen("awk '/^(cipher|data-ciphers) / {print $2; exit}' /etc/storage/openvpn/client/active.ovpn 2>/dev/null", "r"))) { fgets(cph, sizeof(cph), fp); pclose(fp); }
+	if ((fp = fopen("/etc/storage/openvpn/client/active_name", "r"))) { fgets(an, sizeof(an), fp); fclose(fp); }
+	if ((fp = fopen("/etc/storage/openvpn/client/auth.txt", "r"))) { fgets(su, sizeof(su), fp); fclose(fp); }
+	if ((fp = popen("ls -1 /etc/storage/openvpn/profiles/ 2>/dev/null | tr '\\n' ','", "r"))) { fgets(pl, sizeof(pl), fp); pclose(fp); }
+	tip[strcspn(tip, "\\r\\n")] = 0; srv[strcspn(srv, "\\r\\n")] = 0; cph[strcspn(cph, "\\r\\n")] = 0; an[strcspn(an, "\\r\\n")] = 0; su[strcspn(su, "\\r\\n")] = 0;
+	if (!strlen(srv)) strcpy(srv, "---");
+	if (!strlen(cph)) strcpy(cph, "Auto");
+	if (strlen(tip) > 6) {
+		if (!f_exists("/tmp/ovpn_pub_ip")) doSystem("curl -s --interface tun0 --max-time 4 https://ipify.org > /tmp/ovpn_pub_ip &");
+		if ((fp = fopen("/tmp/ovpn_pub_ip", "r"))) { fgets(pip, sizeof(pip), fp); fclose(fp); }
+		pip[strcspn(pip, "\\r\\n")] = 0;
+		if (strlen(pip) < 7) strcpy(pip, "جاري الجلب...");
+		fprintf(stream, "CONNECTED|%s|%s|%s|%s|%s|%s|%s", tip, pip, srv, cph, an, pl, su);
 	} else {
 		unlink("/tmp/ovpn_pub_ip");
-		fprintf(stream, "DISCONNECTED|||%s|%s|%s|%s|%s", srv, cipher, active_name, plist, saved_user);
+		fprintf(stream, "DISCONNECTED|||%s|%s|%s|%s|%s", srv, cph, an, pl, su);
 	}
 }
 """
 
-if "do_ovpn_upload_post" not in web_code:
-    handlers = upload_and_status_handler + '\nstruct mime_handler mime_handlers[] = {\n\t{ "ovpn_upload.cgi", "text/html", no_cache, NULL, do_ovpn_upload_post, auth_check },\n\t{ "ovpn_status.cgi", "text/plain", no_cache, NULL, do_ovpn_status_cgi, auth_check },\n\t{ "ovpn_action.cgi", "text/plain", no_cache, NULL, do_ovpn_action_cgi, auth_check },'
-    web_code = web_code.replace("struct mime_handler mime_handlers[] = {", handlers, 1)
+if "do_ovpn_upload_post" not in w:
+    h = wh + '\nstruct mime_handler mime_handlers[] = {\n\t{ "ovpn_upload.cgi", "text/html", no_cache, NULL, do_ovpn_upload_post, auth_check },\n\t{ "ovpn_status.cgi", "text/plain", no_cache, NULL, do_ovpn_status_cgi, auth_check },\n\t{ "ovpn_action.cgi", "text/plain", no_cache, NULL, do_ovpn_action_cgi, auth_check },'
     with open("user/httpd/web_ex.c", "w") as f:
-        f.write(web_code)
+        f.write(w.replace("struct mime_handler mime_handlers[] = {", h, 1))
 
-# 4. Patch vpncli.asp WebUI
 with open("user/www/n56u_ribbon_fixed/vpncli.asp", "r") as f:
-    asp_code = f.read()
+    a = f.read()
 
-upload_ui = """
+ui = """
 <form method="post" action="ovpn_upload.cgi" enctype="multipart/form-data" target="hidden_frame">
 <table width="100%" cellpadding="4" cellspacing="0" class="table">
-  <tr>
-    <th colspan="2" style="background-color: #E3E3E3;">
-      OpenVPN Manager &nbsp;|&nbsp;
-      <span id="ovpn_live_badge" style="padding: 3px 8px; border-radius: 4px; font-weight: bold; color: #fff; background-color: #d9534f;">
-        &#10008; غير متصل
-      </span>
-      &nbsp;|&nbsp; السيرفر: <span id="ovpn_srv_name" style="color: #0055cc; font-weight: bold;">---</span>
-      &nbsp;|&nbsp; التشفير: <span id="ovpn_cipher_name" style="color: #333;">---</span>
+  <tr><th colspan="2" style="background-color:#E3E3E3;">OpenVPN Manager | <span id="ovpn_badge" style="padding:3px 8px;border-radius:4px;font-weight:bold;color:#fff;background:#d9534f;">&#10008; غير متصل</span> | السيرفر: <span id="ovpn_srv" style="color:#0055cc;">---</span> | التشفير: <span id="ovpn_cph">---</span></th></tr>
+  <tr id="ovpn_ipr" style="display:none;background:#f9fff9;"><th width="40%">عناوين IP الممنوحة:</th><td><b>IP النفق:</b> <span id="ovpn_tip" style="color:#2b542c;font-weight:bold;">---</span> | <b>IP الخارجي:</b> <span id="ovpn_pip" style="color:#0055cc;font-weight:bold;">---</span></td></tr>
+  <tr><th>بيانات الدخول (ProtonVPN):</th><td><input type="text" id="ovpn_u" placeholder="Username" style="width:110px;margin:0;" /> <input type="password" id="ovpn_p" placeholder="Password" style="width:110px;margin:0;" /> <input type="button" class="btn btn-info" value="حفظ" onclick="ovpnAuth();" /></td></tr>
+  <tr><th>الملفات المحفوظة:</th><td><select id="ovpn_pl" style="width:180px;margin:0;"></select> <input type="button" class="btn btn-success" value="اتصال" onclick="ovpnAct('select');" /> <input type="button" class="btn btn-warning" value="إيقاف" onclick="ovpnAct('stop');" /> <input type="button" class="btn btn-danger" value="حذف" onclick="ovpnAct('delete');" /></td></tr>
+  <tr><th>رفع ملف جديد (.ovpn):</th><td><input type="file" name="ovpn_file" accept=".ovpn,.conf" style="width:190px;" /> <input type="submit" class="btn btn-primary" value="رفع واتصال" onclick="document.getElementById('ovpn_badge').innerHTML='جاري الاتصال...';document.getElementById('ovpn_badge').style.background='#f0ad4e';" /></td></tr>
+</table>
+</form>
+<script>
+var lps="",al=false;
