@@ -1,9 +1,18 @@
+import glob
+
 with open("user/shared/defaults.h", "r") as f:
     d = f.read().replace('"pool.ntp.org"', '"://google.com"').replace('"0.pool.ntp.org"', '"://windows.com"')
 with open("user/shared/defaults.h", "w") as f:
     f.write(d)
 
-with open("user/rc/openvpn.c", "r") as f:
+ovpn_rc_file = None
+for fn in glob.glob("user/rc/*.c"):
+    with open(fn, "r", errors="ignore") as f:
+        if "start_openvpn_client" in f.read():
+            ovpn_rc_file = fn
+            break
+
+with open(ovpn_rc_file, "r") as f:
     c = f.read()
 
 t = "int start_openvpn_client(void)\n{"
@@ -43,16 +52,9 @@ p = """int start_openvpn_client(void)
 	}"""
 
 if t in c and "active.ovpn" not in c:
-    with open("user/rc/openvpn.c", "w") as f:
+    with open(ovpn_rc_file, "w") as f:
         f.write(c.replace(t, p, 1))
 
-with open("user/httpd/web_ex.c", "r") as f:
-    w = f.read()
-
-wh = """
-static void do_ovpn_upload_post(char *url, FILE *stream, int len, char *boundary) {
-	char buf[1024], fn[128] = "profile.ovpn", fpth[256], *p, *q;
-	FILE *fp; int n;
 	doSystem("mkdir -p /etc/storage/openvpn/profiles /etc/storage/openvpn/client");
 	while (len > 0 && fgets(buf, sizeof(buf), stream)) {
 		len -= strlen(buf);
