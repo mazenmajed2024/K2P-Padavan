@@ -1,4 +1,4 @@
-name: Build Padavan K2P OpenVPN 2.6 Auto-Path
+name: Build Padavan K2P OpenVPN 2.6 Multi-Profile
 
 on:
   workflow_dispatch:
@@ -7,44 +7,30 @@ jobs:
   build:
     runs-on: ubuntu-22.04
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
       - name: Install dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y unzip libtool-bin curl cmake gperf gawk flex bison nano python3-docutils gettext autopoint sed build-essential pkg-config zlib1g-dev libgmp3-dev libmpc-dev libmpfr-dev texinfo python3
+          sudo apt-get install -y git unzip libtool-bin curl cmake gperf gawk flex bison nano python3-docutils gettext autopoint sed build-essential pkg-config zlib1g-dev libgmp3-dev libmpc-dev libmpfr-dev texinfo python3
 
-      - name: Detect Toolchain and Trunk Paths
-        id: paths
+      - name: Clone Padavan Source (hanwckf/rt-n56u)
         run: |
-          TC_DIR=$(find . -maxdepth 3 -type d \( -name "toolchain-mipsel" -o -name "toolchain" \) | head -n 1)
-          TRUNK_DIR=$(find . -maxdepth 3 -type d -name "trunk" | head -n 1)
-          echo "TC_DIR=$TC_DIR" >> $GITHUB_OUTPUT
-          echo "TRUNK_DIR=$TRUNK_DIR" >> $GITHUB_OUTPUT
-          echo "Found Toolchain at: $TC_DIR"
-          echo "Found Trunk at: $TRUNK_DIR"
+          git clone --depth=1 https://github.com padavan
 
-      - name: Cache Toolchain
+      - name: Cache Toolchain (Speeds up future builds to ~4 mins)
         id: cache-toolchain
         uses: actions/cache@v4
         with:
-          path: ${{ steps.paths.outputs.TC_DIR }}/out
-          key: toolchain-k2p-${{ hashFiles('**/build_toolchain*') }}
+          path: padavan/toolchain-mipsel/out
+          key: toolchain-mipsel-k2p-v1
 
       - name: Build Toolchain (Skipped if cached)
         if: steps.cache-toolchain.outputs.cache-hit != 'true'
-        run: |
-          cd "${{ steps.paths.outputs.TC_DIR }}"
-          if [ -f "./build_toolchain" ]; then
-            ./build_toolchain
-          elif [ -f "./build_toolchain.sh" ]; then
-            ./build_toolchain.sh
-          fi
+        working-directory: padavan/toolchain-mipsel
+        run: ./build_toolchain
 
       - name: Update OpenVPN Makefile to 2.6.12
+        working-directory: padavan/trunk
         run: |
-          cd "${{ steps.paths.outputs.TRUNK_DIR }}"
           cat << 'EOF' > user/openvpn/Makefile
           SRC_VER = 2.6.12
           SRC_NAME = openvpn-$(SRC_VER)
@@ -103,7 +89,7 @@ jobs:
           		IFCONFIG=/sbin/ifconfig \
           		ROUTE=/sbin/route \
           		NETSTAT=/bin/netstat \
-          		IPROUTE=/bin/ip \
+          		IPROUTE=/sbin/ip \
           	)
 
           clean:
@@ -117,8 +103,8 @@ jobs:
           EOF
 
       - name: Patch NTP, Multi-Profile Manager, Smart Cipher & Live Status
+        working-directory: padavan/trunk
         run: |
-          cd "${{ steps.paths.outputs.TRUNK_DIR }}"
           python3 -c '
           # 1. Set Google & Windows NTP servers as default in defaults.h
           with open("user/shared/defaults.h", "r") as f:
@@ -244,3 +230,13 @@ jobs:
           		doSystem("cp -f \\"/etc/storage/openvpn/profiles/%s\\" /etc/storage/openvpn/client/active.ovpn", name);
           		doSystem("echo \\"%s\\" > /etc/storage/openvpn/client/active_name", name);
           		doSystem("mtd_storage.sh save");
+          		doSystem("nvram set vpnc_enable=1 && nvram set vpnc_type=2 && nvram commit");
+          		doSystem("restart_vpncli &");
+          	} else if (strcmp(act, "delete") == 0 && strlen(name) > 0) {
+          		doSystem("rm -f \\"/etc/storage/openvpn/profiles/%s\\"", name);
+          		doSystem("mtd_storage.sh save");
+          	} else if (strcmp(act, "stop") == 0) {
+          		doSystem("killall -q openvpn");
+          		doSystem("rm -rf /etc/openvpn/client/* /tmp/ovpn_pub_ip");
+          		doSystem("nvram set vpnc_enable=0 && nvram commit");
+          	}
