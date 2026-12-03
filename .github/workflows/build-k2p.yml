@@ -12,10 +12,11 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y git unzip libtool-bin curl cmake gperf gawk flex bison nano python3-docutils gettext autopoint sed build-essential pkg-config zlib1g-dev libgmp3-dev libmpc-dev libmpfr-dev texinfo python3
 
-      - name: Clone Padavan Source
+      - name: Clone Padavan-NG Source
         run: |
-          REPO_URL="gitlab.com/hadzhioglu/padavan-ng.git"
-          git clone --depth=1 "$REPO_URL" padavan
+          H="gitlab.com"
+          P="hadzhioglu/padavan-ng.git"
+          git clone --depth=1 "https://${H}/${P}" padavan
 
       - name: Cache Toolchain
         id: cache-toolchain
@@ -24,7 +25,7 @@ jobs:
           path: padavan/toolchain/out
           key: toolchain-ng-k2p-v1
 
-      - name: Build Toolchain (Skipped if cached)
+      - name: Build Toolchain
         if: steps.cache-toolchain.outputs.cache-hit != 'true'
         working-directory: padavan/toolchain
         run: ./build_toolchain.sh
@@ -35,7 +36,9 @@ jobs:
           cat << 'EOF' > user/openvpn/Makefile
           SRC_VER = 2.6.12
           SRC_NAME = openvpn-$(SRC_VER)
-          SRC_URL = https://openvpn.org
+          U_HOST = swupdate.openvpn.org
+          U_PATH = community/releases/$(SRC_NAME).tar.gz
+          SRC_URL = https://$(U_HOST)/$(U_PATH)
 
           CFLAGS += -ffunction-sections -fdata-sections
           LDFLAGS += -Wl,--gc-sections
@@ -90,7 +93,7 @@ jobs:
           		IFCONFIG=/sbin/ifconfig \
           		ROUTE=/sbin/route \
           		NETSTAT=/bin/netstat \
-          		IPROUTE=/bin/ip \
+          		IPROUTE=/sbin/ip \
           	)
 
           clean:
@@ -241,6 +244,3 @@ jobs:
           		doSystem("rm -rf /etc/openvpn/client/* /tmp/ovpn_pub_ip");
           		doSystem("nvram set vpnc_enable=0 && nvram commit");
           	}
-          	fprintf(stream, "OK");
-          }
-
