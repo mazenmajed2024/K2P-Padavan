@@ -1,4 +1,4 @@
-name: Build Padavan K2P OpenVPN 2.6 Fast-Cache
+name: Build Padavan K2P OpenVPN 2.6 Auto-Path
 
 on:
   workflow_dispatch:
@@ -15,21 +15,36 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y unzip libtool-bin curl cmake gperf gawk flex bison nano python3-docutils gettext autopoint sed build-essential pkg-config zlib1g-dev libgmp3-dev libmpc-dev libmpfr-dev texinfo python3
 
-      - name: Cache Toolchain (Speeds up future builds to ~4 mins)
+      - name: Detect Toolchain and Trunk Paths
+        id: paths
+        run: |
+          TC_DIR=$(find . -maxdepth 3 -type d \( -name "toolchain-mipsel" -o -name "toolchain" \) | head -n 1)
+          TRUNK_DIR=$(find . -maxdepth 3 -type d -name "trunk" | head -n 1)
+          echo "TC_DIR=$TC_DIR" >> $GITHUB_OUTPUT
+          echo "TRUNK_DIR=$TRUNK_DIR" >> $GITHUB_OUTPUT
+          echo "Found Toolchain at: $TC_DIR"
+          echo "Found Trunk at: $TRUNK_DIR"
+
+      - name: Cache Toolchain
         id: cache-toolchain
         uses: actions/cache@v4
         with:
-          path: toolchain-mipsel/out
-          key: toolchain-mipsel-${{ hashFiles('toolchain-mipsel/build_toolchain') }}
+          path: ${{ steps.paths.outputs.TC_DIR }}/out
+          key: toolchain-k2p-${{ hashFiles('**/build_toolchain*') }}
 
       - name: Build Toolchain (Skipped if cached)
         if: steps.cache-toolchain.outputs.cache-hit != 'true'
-        working-directory: toolchain-mipsel
-        run: ./build_toolchain
+        run: |
+          cd "${{ steps.paths.outputs.TC_DIR }}"
+          if [ -f "./build_toolchain" ]; then
+            ./build_toolchain
+          elif [ -f "./build_toolchain.sh" ]; then
+            ./build_toolchain.sh
+          fi
 
       - name: Update OpenVPN Makefile to 2.6.12
-        working-directory: trunk
         run: |
+          cd "${{ steps.paths.outputs.TRUNK_DIR }}"
           cat << 'EOF' > user/openvpn/Makefile
           SRC_VER = 2.6.12
           SRC_NAME = openvpn-$(SRC_VER)
@@ -88,7 +103,7 @@ jobs:
           		IFCONFIG=/sbin/ifconfig \
           		ROUTE=/sbin/route \
           		NETSTAT=/bin/netstat \
-          		IPROUTE=/sbin/ip \
+          		IPROUTE=/bin/ip \
           	)
 
           clean:
@@ -102,8 +117,8 @@ jobs:
           EOF
 
       - name: Patch NTP, Multi-Profile Manager, Smart Cipher & Live Status
-        working-directory: trunk
         run: |
+          cd "${{ steps.paths.outputs.TRUNK_DIR }}"
           python3 -c '
           # 1. Set Google & Windows NTP servers as default in defaults.h
           with open("user/shared/defaults.h", "r") as f:
@@ -229,19 +244,3 @@ jobs:
           		doSystem("cp -f \\"/etc/storage/openvpn/profiles/%s\\" /etc/storage/openvpn/client/active.ovpn", name);
           		doSystem("echo \\"%s\\" > /etc/storage/openvpn/client/active_name", name);
           		doSystem("mtd_storage.sh save");
-          		doSystem("nvram set vpnc_enable=1 && nvram set vpnc_type=2 && nvram commit");
-          		doSystem("restart_vpncli &");
-          	} else if (strcmp(act, "delete") == 0 && strlen(name) > 0) {
-          		doSystem("rm -f \\"/etc/storage/openvpn/profiles/%s\\"", name);
-          		doSystem("mtd_storage.sh save");
-          	} else if (strcmp(act, "stop") == 0) {
-          		doSystem("killall -q openvpn");
-          		doSystem("rm -rf /etc/openvpn/client/* /tmp/ovpn_pub_ip");
-          		doSystem("nvram set vpnc_enable=0 && nvram commit");
-          	}
-          	fprintf(stream, "OK");
-          }
-
-          static void do_ovpn_status_cgi(char *url, FILE *stream)
-          {
-          	FILE *fp;
