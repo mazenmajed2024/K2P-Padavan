@@ -14,7 +14,7 @@ jobs:
 
       - name: Clone Padavan Source
         run: |
-          REPO_URL="https://gitlab.com"
+          REPO_URL="gitlab.com/hadzhioglu/padavan-ng.git"
           git clone --depth=1 "$REPO_URL" padavan
 
       - name: Cache Toolchain
