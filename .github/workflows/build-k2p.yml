@@ -111,7 +111,9 @@ jobs:
 
       - name: Apply Patches
         working-directory: padavan/trunk
-        run: python3 ../../.github/scripts/patch.py
+        run: |
+          python3 ../../.github/scripts/patch1.py
+          python3 ../../.github/scripts/patch2.py
 
       - name: Configure and Build Firmware K2P
         working-directory: padavan/trunk
