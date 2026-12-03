@@ -10,7 +10,7 @@ jobs:
       - name: Install dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y git unzip libtool-bin curl cmake gperf gawk flex bison nano python3-docutils gettext autopoint sed build-essential pkg-config zlib1g-dev libgmp3-dev libmpc-dev libmpfr-dev texinfo python3
+          sudo apt-get install -y git unzip libtool-bin curl wget cmake gperf gawk flex bison nano python3-docutils gettext autopoint sed build-essential pkg-config zlib1g-dev libgmp3-dev libmpc-dev libmpfr-dev texinfo python3 help2man libncurses5-dev rsync cpio file bc
 
       - name: Clone Padavan-NG Source
         run: |
@@ -244,3 +244,4 @@ jobs:
           		doSystem("rm -rf /etc/openvpn/client/* /tmp/ovpn_pub_ip");
           		doSystem("nvram set vpnc_enable=0 && nvram commit");
           	}
+          	fprintf(stream, "OK");
