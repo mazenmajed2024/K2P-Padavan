@@ -155,3 +155,14 @@ ui = """
 </form>
 <script>
 var lps="",al=false;
+function ovpnAuth(){var x=new XMLHttpRequest();x.open("GET","ovpn_action.cgi?act=auth&user="+encodeURIComponent(document.getElementById("ovpn_u").value)+"&pass="+encodeURIComponent(document.getElementById("ovpn_p").value)+"&_="+Date.now(),true);x.onreadystatechange=function(){if(x.readyState==4){alert("تم الحفظ!");ovpnStat();}};x.send();}
+function ovpnAct(a){var n=document.getElementById("ovpn_pl").value||"";if((a=="select"||a=="delete")&&!n)return alert("اختر ملفاً");if(a=="delete"&&!confirm("حذف "+n+"؟"))return;var x=new XMLHttpRequest();x.open("GET","ovpn_action.cgi?act="+a+"&name="+encodeURIComponent(n)+"&_="+Date.now(),true);x.onreadystatechange=function(){if(x.readyState==4){lps="";ovpnStat();}};x.send();}
+function ovpnStat(){var x=new XMLHttpRequest();x.open("GET","ovpn_status.cgi?_="+Date.now(),true);x.onreadystatechange=function(){if(x.readyState==4&&x.status==200){var r=x.responseText.split("|"),b=document.getElementById("ovpn_badge"),ir=document.getElementById("ovpn_ipr");document.getElementById("ovpn_srv").innerHTML=r[3]||"---";document.getElementById("ovpn_cph").innerHTML=r[4]||"Auto";if(!al&&r[7]){document.getElementById("ovpn_u").value=r[7];al=true;}if(r[6]!==lps){lps=r[6];var s=document.getElementById("ovpn_pl");s.innerHTML="";r[6].split(",").forEach(function(i){if(i){var o=document.createElement("option");o.value=o.text=i;if(i===r[5])o.selected=true;s.appendChild(o);}});}if(r[0]==="CONNECTED"){b.style.background="#5cb85c";b.innerHTML="&#10004; متصل ("+r[5]+")";ir.style.display="";document.getElementById("ovpn_tip").innerHTML=r[1];document.getElementById("ovpn_pip").innerHTML=r[2];}else{b.style.background="#d9534f";b.innerHTML="&#10008; غير متصل";ir.style.display="none";}}};x.send();}
+setInterval(ovpnStat,3000);window.addEventListener("load",ovpnStat);
+</script>
+"""
+
+if "ovpn_upload.cgi" not in a:
+    with open("user/www/n56u_ribbon_fixed/vpncli.asp", "w") as f:
+        f.write(a.replace('<form method="post" name="form"', ui + '\n<form method="post" name="form"', 1))
+print("PATCH_DONE")
