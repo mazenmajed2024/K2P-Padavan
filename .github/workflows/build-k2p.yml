@@ -109,7 +109,7 @@ jobs:
           	$(ROMFSINST) -p +x $(SRC_NAME)/src/openvpn/openvpn /usr/sbin/openvpn
           EOF
 
-      -       - name: Apply Patches
+      - name: Apply Patches
         run: |
           P1=$(find "$GITHUB_WORKSPACE" -name "patch1.py" | head -n 1)
           P2=$(find "$GITHUB_WORKSPACE" -name "patch2.py" | head -n 1)
