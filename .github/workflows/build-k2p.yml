@@ -109,11 +109,15 @@ jobs:
           	$(ROMFSINST) -p +x $(SRC_NAME)/src/openvpn/openvpn /usr/sbin/openvpn
           EOF
 
-      - name: Apply Patches
-        working-directory: padavan/trunk
+      -       - name: Apply Patches
         run: |
-          python3 ../../.github/scripts/patch1.py
-          python3 ../../.github/scripts/patch2.py
+          P1=$(find "$GITHUB_WORKSPACE" -name "patch1.py" | head -n 1)
+          P2=$(find "$GITHUB_WORKSPACE" -name "patch2.py" | head -n 1)
+          echo "Found P1: $P1"
+          echo "Found P2: $P2"
+          cd padavan/trunk
+          python3 "$P1"
+          python3 "$P2"
 
       - name: Configure and Build Firmware K2P
         working-directory: padavan/trunk
