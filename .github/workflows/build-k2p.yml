@@ -7,9 +7,6 @@ jobs:
   build:
     runs-on: ubuntu-22.04
     steps:
-      - name: Checkout Workflow Scripts
-        uses: actions/checkout@v4
-
       - name: Install dependencies
         run: |
           sudo apt-get update
@@ -109,26 +106,115 @@ jobs:
           	$(ROMFSINST) -p +x $(SRC_NAME)/src/openvpn/openvpn /usr/sbin/openvpn
           EOF
 
-      - name: Apply Patches
-        run: |
-          P1=$(find "$GITHUB_WORKSPACE" -name "patch1.py" | head -n 1)
-          P2=$(find "$GITHUB_WORKSPACE" -name "patch2.py" | head -n 1)
-          echo "Found P1: $P1"
-          echo "Found P2: $P2"
-          cd padavan/trunk
-          python3 "$P1"
-          python3 "$P2"
-
-      - name: Configure and Build Firmware K2P
+      - name: Patch Core and NTP
         working-directory: padavan/trunk
         run: |
-          cp -f configs/templates/K2P.config .config
-          sed -i 's/.*CONFIG_FIRMWARE_INCLUDE_OPENVPN.*/CONFIG_FIRMWARE_INCLUDE_OPENVPN=y/' .config
-          sed -i 's/.*CONFIG_FIRMWARE_ENABLE_USB.*/CONFIG_FIRMWARE_ENABLE_USB=n/' .config
-          ./build_firmware.sh
+          python3 - << 'PYEOF1'
+          import glob
+          with open("user/shared/defaults.h", "r") as f:
+              d = f.read().replace('"pool.ntp.org"', '"https://google.com"').replace('"0.pool.ntp.org"', '"https://windows.com"')
+          with open("user/shared/defaults.h", "w") as f:
+              f.write(d)
 
-      - name: Upload Firmware Artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: Phicomm-K2P-Padavan-OpenVPN2.6-MultiProfile
-          path: padavan/trunk/images/*.trx
+          ovpn_rc = [fn for fn in glob.glob("user/rc/*.c") if "start_openvpn_client" in open(fn, errors="ignore").read()][0]
+          with open(ovpn_rc, "r") as f:
+              c = f.read()
+
+          t = "int start_openvpn_client(void)\n{"
+          p = """int start_openvpn_client(void)
+          {
+              if (f_exists("/etc/storage/openvpn/client/active.ovpn")) {
+                  FILE *fo, *fi;
+                  char ln[512], cph[128] = {0};
+                  int has_dc = 0;
+                  doSystem("ntpd -n -q -p https://google.com -p https://windows.com &");
+                  doSystem("rm -rf %s/*", OVPN_DIR);
+                  mkdir_if_none(OVPN_DIR, 0755);
+                  doSystem("cp -f /etc/storage/openvpn/client/active.ovpn %s", OVPN_CLIENT_CONF);
+                  if (f_exists("/etc/storage/openvpn/client/auth.txt")) {
+                      doSystem("cp -f /etc/storage/openvpn/client/auth.txt %s/auth.txt && chmod 600 %s/auth.txt", OVPN_DIR, OVPN_DIR);
+                      doSystem("sed -i \\"s|^auth-user-pass.*|auth-user-pass %s/auth.txt|\\\" %s", OVPN_DIR, OVPN_CLIENT_CONF);
+                  }
+                  fi = fopen(OVPN_CLIENT_CONF, "r");
+                  if (fi) {
+                      while (fgets(ln, sizeof(ln), fi)) {
+                          if (strncmp(ln, "cipher ", 7) == 0) sscanf(ln + 7, "%127s", cph);
+                          if (strncmp(ln, "data-ciphers ", 13) == 0) has_dc = 1;
+                      }
+                      fclose(fi);
+                  }
+                  fo = fopen(OVPN_CLIENT_CONF, "a");
+                  if (fo) {
+                      if (!has_dc) {
+                          if (strlen(cph) > 0) fprintf(fo, "\\ndata-ciphers %s:AES-256-GCM:AES-128-GCM:CHACHA20-POLY1305:AES-256-CBC:AES-128-CBC:BF-CBC\\ndata-ciphers-fallback %s\\n", cph, cph);
+                          else fprintf(fo, "\\ndata-ciphers AES-256-GCM:AES-128-GCM:CHACHA20-POLY1305:AES-256-CBC:AES-128-CBC:BF-CBC\\ndata-ciphers-fallback AES-128-CBC\\n");
+                      }
+                      fprintf(fo, "tls-version-min 1.0\\n");
+                      fclose(fo);
+                  }
+                  chmod(OVPN_CLIENT_CONF, 0600);
+                  return eval("/usr/sbin/openvpn", "--daemon", "openvpn-cli", "--cd", OVPN_DIR, "--config", OVPN_CLIENT_CONF);
+              }"""
+          if t in c and "active.ovpn" not in c:
+              with open(ovpn_rc, "w") as f:
+                  f.write(c.replace(t, p, 1))
+          print("CORE_PATCH_OK")
+          PYEOF1
+
+      - name: Patch WebUI and Upload Handlers
+        working-directory: padavan/trunk
+        run: |
+          python3 - << 'PYEOF2'
+          with open("user/httpd/web_ex.c", "r") as f:
+              w = f.read()
+
+          wh = """
+          static void do_ovpn_upload_post(char *url, FILE *stream, int len, char *boundary) {
+              char buf[1024], fn[128] = "profile.ovpn", fpth[256], *p, *q;
+              FILE *fp; int n;
+              doSystem("mkdir -p /etc/storage/openvpn/profiles /etc/storage/openvpn/client");
+              while (len > 0 && fgets(buf, sizeof(buf), stream)) {
+                  len -= strlen(buf);
+                  if ((p = strstr(buf, "filename=\\""))) {
+                      p += 10;
+                      if ((q = strchr(p, '"'))) {
+                          *q = 0; strncpy(fn, p, sizeof(fn) - 1);
+                          for (char *c = fn; *c; c++) if (*c == ' ' || *c == '/' || *c == '\\\\') *c = '_';
+                      }
+                  }
+                  if (strcmp(buf, "\\r\\n") == 0 || strcmp(buf, "\\n") == 0) break;
+              }
+              snprintf(fpth, sizeof(fpth), "/etc/storage/openvpn/profiles/%s", fn);
+              if ((fp = fopen(fpth, "w"))) {
+                  while (len > 0 && (n = fread(buf, 1, (len < sizeof(buf)) ? len : sizeof(buf), stream)) > 0) { fwrite(buf, 1, n, fp); len -= n; }
+                  fclose(fp);
+                  doSystem("sed -i \\"/^--/d; /^Content-Disposition/d; /^Content-Type/d\\" \\"%s\\"", fpth);
+                  doSystem("killall -q openvpn; rm -rf /etc/openvpn/client/* /tmp/ovpn_pub_ip");
+                  doSystem("cp -f \\"%s\\" /etc/storage/openvpn/client/active.ovpn && echo \\"%s\\" > /etc/storage/openvpn/client/active_name", fpth, fn);
+                  doSystem("mtd_storage.sh save && nvram set vpnc_enable=1 && nvram set vpnc_type=2 && nvram commit && restart_vpncli &");
+              }
+          }
+          static void udec(char *d, const char *s) {
+              char a, b;
+              while (*s) {
+                  if ((*s == '%') && ((a = s[1]) && (b = s[2])) && (isxdigit(a) && isxdigit(b))) {
+                      a = (a >= 'a') ? a - 87 : ((a >= 'A') ? a - 55 : a - 48);
+                      b = (b >= 'a') ? b - 87 : ((b >= 'A') ? b - 55 : b - 48);
+                      *d++ = 16 * a + b; s += 3;
+                  } else if (*s == '+') { *d++ = ' '; s++; } else { *d++ = *s++; }
+              }
+              *d = 0;
+          }
+          static void do_ovpn_action_cgi(char *url, FILE *stream) {
+              char *q = getenv("QUERY_STRING"), act[32] = {0}, rn[128] = {0}, nm[128] = {0}, ru[128] = {0}, rp[128] = {0}, u[128] = {0}, pw[128] = {0};
+              if (q) {
+                  char *pa = strstr(q, "act="), *pn = strstr(q, "name="), *pu = strstr(q, "user="), *pp = strstr(q, "pass=");
+                  if (pa) sscanf(pa + 4, "%31[^&]", act);
+                  if (pn) { sscanf(pn + 5, "%127[^&]", rn); udec(nm, rn); }
+                  if (pu) { sscanf(pu + 5, "%127[^&]", ru); udec(u, ru); }
+                  if (pp) { sscanf(pp + 5, "%127[^&]", rp); udec(pw, rp); }
+              }
+              if (!strcmp(act, "auth")) {
+                  doSystem("mkdir -p /etc/storage/openvpn/client");
+                  if (strlen(u) > 0) { FILE *fa = fopen("/etc/storage/openvpn/client/auth.txt", "w"); if (fa) { fprintf(fa, "%s\\n%s\\n", u, pw); fclose(fa); } }
+                  else unlink("/etc/storage/openvpn/client/auth.txt");
