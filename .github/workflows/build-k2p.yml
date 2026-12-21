@@ -1,126 +1,163 @@
-- name: Patch WebUI and Upload Handlers
-  working-directory: padavan/trunk
-  run: |
-    python3 - <<'PYEOF2'
-    with open("user/httpd/web_ex.c", "r") as f:
-        w = f.read()
+      - name: Patch WebUI and Upload Handlers
+        working-directory: padavan/trunk
+        run: |
+          python3 - <<'PYEOF2'
+          with open("user/httpd/web_ex.c", "r") as f:
+              w = f.read()
 
-    wh = r'''
-    static void do_ovpn_upload_post(char *url, FILE *stream, int len, char *boundary) {
-        char buf[1024], fn[128] = "profile.ovpn", fpth[256], *p, *q;
-        FILE *fp;
-        int n;
-        doSystem("mkdir -p /etc/storage/openvpn/profiles /etc/storage/openvpn/client");
-        while (len > 0 && fgets(buf, sizeof(buf), stream)) {
-            len -= (int)strlen(buf);
-            if ((p = strstr(buf, "filename=\""))) {
-                p += 10;
-                if ((q = strchr(p, '"'))) {
-                    *q = 0;
-                    strncpy(fn, p, sizeof(fn) - 1);
-                    fn[sizeof(fn) - 1] = 0;
-                    for (char *c = fn; *c; c++) {
-                        if (*c == ' ' || *c == '/' || *c == '\\') *c = '_';
-                    }
-                }
-            }
-            if (strcmp(buf, "\r\n") == 0 || strcmp(buf, "\n") == 0)
-                break;
-        }
-        snprintf(fpth, sizeof(fpth), "/etc/storage/openvpn/profiles/%s", fn);
-        fp = fopen(fpth, "w");
-        if (fp) {
-            while (len > 0 &&
-                   (n = fread(buf, 1, (len < (int)sizeof(buf)) ? len : (int)sizeof(buf), stream)) > 0) {
-                fwrite(buf, 1, n, fp);
-                len -= n;
-            }
-            fclose(fp);
+          wh = r'''
+          static void init_ovpn_scripts(void) {
+              doSystem("mkdir -p /etc/storage/openvpn/profiles /etc/storage/openvpn/client");
+              if (!f_exists("/etc/storage/openvpn/client/route_up.sh")) {
+                  FILE *f = fopen("/etc/storage/openvpn/client/route_up.sh", "w");
+                  if (f) {
+                      fprintf(f, "#!/bin/sh\nip route flush table 100 2>/dev/null\nip route add default dev $dev table 100\nip route del default dev $dev 2>/dev/null\nip route del 0.0.0.0/1 2>/dev/null\nip route del 128.0.0.0/1 2>/dev/null\niptables -t nat -D POSTROUTING -o $dev -j MASQUERADE 2>/dev/null\niptables -t nat -A POSTROUTING -o $dev -j MASQUERADE\n/etc/storage/openvpn/client/apply_devices.sh\n");
+                      fclose(f);
+                      chmod("/etc/storage/openvpn/client/route_up.sh", 0755);
+                  }
+              }
+              if (!f_exists("/etc/storage/openvpn/client/route_down.sh")) {
+                  FILE *f = fopen("/etc/storage/openvpn/client/route_down.sh", "w");
+                  if (f) {
+                      fprintf(f, "#!/bin/sh\nip route flush table 100 2>/dev/null\nwhile ip rule show | grep -q 'lookup 100'; do ip rule del lookup 100; done\niptables -t nat -D POSTROUTING -o $dev -j MASQUERADE 2>/dev/null\n");
+                      fclose(f);
+                      chmod("/etc/storage/openvpn/client/route_down.sh", 0755);
+                  }
+              }
+              if (!f_exists("/etc/storage/openvpn/client/apply_devices.sh")) {
+                  FILE *f = fopen("/etc/storage/openvpn/client/apply_devices.sh", "w");
+                  if (f) {
+                      fprintf(f, "#!/bin/sh\nwhile ip rule show | grep -q 'lookup 100'; do ip rule del lookup 100; done\n[ ! -f /etc/storage/openvpn/client/allowed_macs ] && exit 0\nwhile read mac; do\n  [ -z \"$mac\" ] && continue\n  ip=$(awk -v m=\"$mac\" 'tolower($4)==tolower(m){print $1}' /proc/net/arp | head -n1)\n  [ -z \"$ip\" ] && ip=$(awk -v m=\"$mac\" 'tolower($2)==tolower(m){print $3}' /tmp/dnsmasq.leases | head -n1)\n  [ -n \"$ip\" ] && ip rule add from $ip table 100 prio 100\ndone < /etc/storage/openvpn/client/allowed_macs\nip route flush cache\n");
+                      fclose(f);
+                      chmod("/etc/storage/openvpn/client/apply_devices.sh", 0755);
+                  }
+              }
+          }
 
-            doSystem("sed -i '/^--/d; /^Content-Disposition/d; /^Content-Type/d' \"%s\"", fpth);
-            doSystem("cp -f \"%s\" /etc/storage/openvpn/client/active.ovpn", fpth);
-            doSystem("echo \"%s\" > /etc/storage/openvpn/client/active_name", fn);
-            doSystem("chmod 600 /etc/storage/openvpn/client/active.ovpn");
-            doSystem("nvram set vpnc_enable=1");
-            doSystem("nvram set vpnc_type=2");
-            doSystem("nvram commit");
-        }
-    }
+          static void do_ovpn_upload_post(char *url, FILE *stream, int len, char *boundary) {
+              char buf[1024], fn[128] = "profile.ovpn", fpth[256], *p, *q;
+              FILE *fp;
+              int n;
+              init_ovpn_scripts();
+              while (len > 0 && fgets(buf, sizeof(buf), stream)) {
+                  len -= (int)strlen(buf);
+                  if ((p = strstr(buf, "filename=\""))) {
+                      p += 10;
+                      if ((q = strchr(p, '"'))) {
+                          *q = 0;
+                          strncpy(fn, p, sizeof(fn) - 1);
+                          fn[sizeof(fn) - 1] = 0;
+                          for (char *c = fn; *c; c++) {
+                              if (*c == ' ' || *c == '/' || *c == '\\') *c = '_';
+                          }
+                      }
+                  }
+                  if (strcmp(buf, "\r\n") == 0 || strcmp(buf, "\n") == 0)
+                      break;
+              }
+              snprintf(fpth, sizeof(fpth), "/etc/storage/openvpn/profiles/%s", fn);
+              fp = fopen(fpth, "w");
+              if (fp) {
+                  while (len > 0 &&
+                         (n = fread(buf, 1, (len < (int)sizeof(buf)) ? len : (int)sizeof(buf), stream)) > 0) {
+                      fwrite(buf, 1, n, fp);
+                      len -= n;
+                  }
+                  fclose(fp);
+                  doSystem("sed -i '/^--/d; /^Content-Disposition/d; /^Content-Type/d' \"%s\"", fpth);
+                  doSystem("killall -q openvpn; rm -rf /etc/openvpn/client/* /tmp/ovpn_pub_ip");
+                  doSystem("cp -f \"%s\" /etc/storage/openvpn/client/active.ovpn", fpth);
+                  doSystem("echo \"%s\" > /etc/storage/openvpn/client/active_name", fn);
+                  doSystem("chmod 600 /etc/storage/openvpn/client/active.ovpn");
+                  doSystem("mtd_storage.sh save && nvram set vpnc_enable=1 && nvram set vpnc_type=2 && nvram commit && restart_vpncli &");
+              }
+          }
 
-    static void udec(char *d, const char *s) {
-        char a, b;
-        while (*s) {
-            if (*s == '%' && s[1] && s[2] && isxdigit((unsigned char)s[1]) &&
-                isxdigit((unsigned char)s[2])) {
-                a = s[1];
-                b = s[2];
-                a = (a >= 'a') ? a - 'a' + 10 :
-                    ((a >= 'A') ? a - 'A' + 10 : a - '0');
-                b = (b >= 'a') ? b - 'a' + 10 :
-                    ((b >= 'A') ? b - 'A' + 10 : b - '0');
-                *d++ = (char)(16 * a + b);
-                s += 3;
-            } else if (*s == '+') {
-                *d++ = ' ';
-                s++;
-            } else {
-                *d++ = *s++;
-            }
-        }
-        *d = 0;
-    }
+          static void udec(char *d, const char *s) {
+              char a, b;
+              while (*s) {
+                  if (*s == '%' && s[1] && s[2] && isxdigit((unsigned char)s[1]) &&
+                      isxdigit((unsigned char)s[2])) {
+                      a = s[1]; b = s[2];
+                      a = (a >= 'a') ? a - 'a' + 10 : ((a >= 'A') ? a - 'A' + 10 : a - '0');
+                      b = (b >= 'a') ? b - 'a' + 10 : ((b >= 'A') ? b - 'A' + 10 : b - '0');
+                      *d++ = (char)(16 * a + b);
+                      s += 3;
+                  } else if (*s == '+') {
+                      *d++ = ' '; s++;
+                  } else {
+                      *d++ = *s++;
+                  }
+              }
+              *d = 0;
+          }
 
-    static void do_ovpn_action_cgi(char *url, FILE *stream) {
-        char *q = getenv("QUERY_STRING");
-        char act[32] = {0};
-        char rn[128] = {0};
-        char nm[128] = {0};
-        char ru[128] = {0};
-        char rp[128] = {0};
-        char u[128] = {0};
-        char pw[128] = {0};
-        char *pa, *pn, *pu, *pp;
+          static void do_ovpn_action_cgi(char *url, FILE *stream) {
+              char *q = getenv("QUERY_STRING");
+              char act[32] = {0}, rn[128] = {0}, nm[128] = {0}, ru[128] = {0}, rp[128] = {0}, u[128] = {0}, pw[128] = {0}, rmac[64] = {0}, mac[64] = {0};
+              char *pa, *pn, *pu, *pp, *pm;
+              init_ovpn_scripts();
+              if (q) {
+                  pa = strstr(q, "act="); pn = strstr(q, "name="); pu = strstr(q, "user="); pp = strstr(q, "pass="); pm = strstr(q, "mac=");
+                  if (pa) sscanf(pa + 4, "%31[^&]", act);
+                  if (pn) { sscanf(pn + 5, "%127[^&]", rn); udec(nm, rn); }
+                  if (pu) { sscanf(pu + 5, "%127[^&]", ru); udec(u, ru); }
+                  if (pp) { sscanf(pp + 5, "%127[^&]", rp); udec(pw, rp); }
+                  if (pm) { sscanf(pm + 4, "%63[^&]", rmac); udec(mac, rmac); }
+              }
+              if (!strcmp(act, "auth")) {
+                  if (strlen(u) > 0) {
+                      FILE *fa = fopen("/etc/storage/openvpn/client/auth.txt", "w");
+                      if (fa) { fprintf(fa, "%s\n%s\n", u, pw); fclose(fa); chmod("/etc/storage/openvpn/client/auth.txt", 0600); }
+                  } else {
+                      unlink("/etc/storage/openvpn/client/auth.txt");
+                  }
+                  doSystem("mtd_storage.sh save && restart_vpncli &");
+              } else if (!strcmp(act, "toggle_dev") && strlen(mac) > 0) {
+                  doSystem("touch /etc/storage/openvpn/client/allowed_macs");
+                  doSystem("if grep -iq \"%s\" /etc/storage/openvpn/client/allowed_macs; then sed -i \"/%s/Id\" /etc/storage/openvpn/client/allowed_macs; else echo \"%s\" >> /etc/storage/openvpn/client/allowed_macs; fi", mac, mac, mac);
+                  doSystem("/etc/storage/openvpn/client/apply_devices.sh && mtd_storage.sh save &");
+              } else if (!strcmp(act, "devices")) {
+                  FILE *fp = popen("awk '$3!=\"00:00:00:00:00:00\" && $1 ~ /^[0-9]+\\./ {print $1\"|\"$4}' /proc/net/arp", "r");
+                  char line[256];
+                  int first = 1;
+                  fprintf(stream, "[");
+                  if (fp) {
+                      while (fgets(line, sizeof(line), fp)) {
+                          char ip[64]={0}, dmac[64]={0}, hname[128]="Device", cmd[256];
+                          line[strcspn(line, "\r\n")] = 0;
+                          if (sscanf(line, "%63[^|]|%63s", ip, dmac) == 2) {
+                              snprintf(cmd, sizeof(cmd), "awk -v m=\"%s\" 'tolower($2)==tolower(m){print $4}' /tmp/dnsmasq.leases | head -n1", dmac);
+                              FILE *fh = popen(cmd, "r");
+                              if (fh) { if (fgets(hname, sizeof(hname), fh)) hname[strcspn(hname, "\r\n")] = 0; pclose(fh); }
+                              if (strlen(hname) == 0 || strcmp(hname, "*") == 0) strcpy(hname, "Device");
+                              snprintf(cmd, sizeof(cmd), "grep -iq \"%s\" /etc/storage/openvpn/client/allowed_macs 2>/dev/null && echo 1 || echo 0", dmac);
+                              int allowed = 0;
+                              FILE *fa = popen(cmd, "r");
+                              if (fa) { fscanf(fa, "%d", &allowed); pclose(fa); }
+                              if (!first) fprintf(stream, ",");
+                              fprintf(stream, "{\"ip\":\"%s\",\"mac\":\"%s\",\"name\":\"%s\",\"vpn\":%d}", ip, dmac, hname, allowed);
+                              first = 0;
+                          }
+                      }
+                      pclose(fp);
+                  }
+                  fprintf(stream, "]");
+                  return;
+              }
+              fprintf(stream, "OK");
+          }
+          '''
 
-        if (q) {
-            pa = strstr(q, "act=");
-            pn = strstr(q, "name=");
-            pu = strstr(q, "user=");
-            pp = strstr(q, "pass=");
-            if (pa) sscanf(pa + 4, "%31[^&]", act);
-            if (pn) {
-                sscanf(pn + 5, "%127[^&]", rn);
-                udec(nm, rn);
-            }
-            if (pu) {
-                sscanf(pu + 5, "%127[^&]", ru);
-                udec(u, ru);
-            }
-            if (pp) {
-                sscanf(pp + 5, "%127[^&]", rp);
-                udec(pw, rp);
-            }
-        }
+          marker = "static int openvpn_srv_cert_hook"
+          if "do_ovpn_upload_post" not in w:
+              if marker in w:
+                  w = w.replace(marker, wh + "\n" + marker, 1)
+              else:
+                  w = wh + "\n" + w
+              w = w.replace('{"vpnc.asp",', '{"ovpn_upload.cgi", do_ovpn_upload_post, NULL, 1},\n{"ovpn_action.cgi", NULL, do_ovpn_action_cgi, 0},\n{"vpnc.asp",')
 
-        if (!strcmp(act, "auth")) {
-            doSystem("mkdir -p /etc/storage/openvpn/client");
-            if (strlen(u) > 0) {
-                FILE *fa = fopen("/etc/storage/openvpn/client/auth.txt", "w");
-                if (fa) {
-                    fprintf(fa, "%s\n%s\n", u, pw);
-                    fclose(fa);
-                    chmod("/etc/storage/openvpn/client/auth.txt", 0600);
-                }
-            } else {
-                unlink("/etc/storage/openvpn/client/auth.txt");
-            }
-        }
-    }
-    '''
-
-    marker = "static int openvpn_srv_cert_hook"
-    if wh not in w and marker in w:
-        w = w.replace(marker, wh + "\n" + marker, 1)
-
-    with open("user/httpd/web_ex.c", "w") as f:
-        f.write(w)
-    PYEOF2
+          with open("user/httpd/web_ex.c", "w") as f:
+              f.write(w)
+          print("WEB_EX_PATCH_OK")
+          PYEOF2
