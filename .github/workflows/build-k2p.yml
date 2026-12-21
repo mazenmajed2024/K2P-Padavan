@@ -164,11 +164,7 @@ jobs:
       - name: Patch WebUI and Device Manager
         working-directory: padavan/trunk
         run: |
-          python3 - << 'PYEOF2'
-          with open("user/httpd/web_ex.c", "r") as f:
-              w = f.read()
-
-          wh = r"""
+          cat << 'EOF_C' > /tmp/ovpn_handlers.inc
           static void init_ovpn_scripts(void) {
               doSystem("mkdir -p /etc/storage/openvpn/profiles /etc/storage/openvpn/client");
               if (!f_exists("/etc/storage/openvpn/client/route_up.sh")) {
@@ -217,3 +213,4 @@ jobs:
               }
           }
 
+          static void do_ovpn_upload_post(char *url, FILE *stream, int len, char *boundary) {
