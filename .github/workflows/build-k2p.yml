@@ -1,4 +1,4 @@
-name: Build Padavan K2P OpenVPN 2.6 Full-Auth
+name: Build Padavan K2P OpenVPN 2.7.10 & Device Routing
 
 on:
   workflow_dispatch:
@@ -30,15 +30,13 @@ jobs:
         working-directory: padavan/toolchain
         run: ./build_toolchain.sh
 
-      - name: Update OpenVPN Makefile to 2.6.12
+      - name: Update OpenVPN Makefile to 2.7.10
         working-directory: padavan/trunk
         run: |
           cat << 'EOF' > user/openvpn/Makefile
-          SRC_VER = 2.6.12
+          SRC_VER = 2.7.10
           SRC_NAME = openvpn-$(SRC_VER)
-          U_HOST = swupdate.openvpn.org
-          U_PATH = community/releases/$(SRC_NAME).tar.gz
-          SRC_URL = https://$(U_HOST)/$(U_PATH)
+          SRC_URL = https://github.com
 
           CFLAGS += -ffunction-sections -fdata-sections
           LDFLAGS += -Wl,--gc-sections
@@ -106,13 +104,14 @@ jobs:
           	$(ROMFSINST) -p +x $(SRC_NAME)/src/openvpn/openvpn /usr/sbin/openvpn
           EOF
 
-      - name: Patch Core and NTP
+      - name: Patch Core, ProtonVPN Parser & Per-Device Routing
         working-directory: padavan/trunk
         run: |
           python3 - << 'PYEOF1'
           import glob
+
           with open("user/shared/defaults.h", "r") as f:
-              d = f.read().replace('"pool.ntp.org"', '"https://google.com"').replace('"0.pool.ntp.org"', '"https://windows.com"')
+              d = f.read().replace('"pool.ntp.org"', '"https://cloudflare.com"').replace('"0.pool.ntp.org"', '"https://google.com"')
           with open("user/shared/defaults.h", "w") as f:
               f.write(d)
 
@@ -127,10 +126,11 @@ jobs:
                   FILE *fo, *fi;
                   char ln[512], cph[128] = {0};
                   int has_dc = 0;
-                  doSystem("ntpd -n -q -p https://google.com -p https://windows.com &");
+                  doSystem("ntpd -n -q -p https://cloudflare.com -p https://google.com &");
                   doSystem("rm -rf %s/*", OVPN_DIR);
                   mkdir_if_none(OVPN_DIR, 0755);
-                  doSystem("cp -f /etc/storage/openvpn/client/active.ovpn %s", OVPN_CLIENT_CONF);
+                  doSystem("tr -d '\\r' < /etc/storage/openvpn/client/active.ovpn > %s", OVPN_CLIENT_CONF);
+                  doSystem("sed -i '/^up /d; /^down /d; /^script-security/d; /^block-outside-dns/d' %s", OVPN_CLIENT_CONF);
                   if (f_exists("/etc/storage/openvpn/client/auth.txt")) {
                       doSystem("cp -f /etc/storage/openvpn/client/auth.txt %s/auth.txt && chmod 600 %s/auth.txt", OVPN_DIR, OVPN_DIR);
                       doSystem("sed -i \\"s|^auth-user-pass.*|auth-user-pass %s/auth.txt|\\\" %s", OVPN_DIR, OVPN_CLIENT_CONF);
@@ -146,10 +146,10 @@ jobs:
                   fo = fopen(OVPN_CLIENT_CONF, "a");
                   if (fo) {
                       if (!has_dc) {
-                          if (strlen(cph) > 0) fprintf(fo, "\\ndata-ciphers %s:AES-256-GCM:AES-128-GCM:CHACHA20-POLY1305:AES-256-CBC:AES-128-CBC:BF-CBC\\ndata-ciphers-fallback %s\\n", cph, cph);
-                          else fprintf(fo, "\\ndata-ciphers AES-256-GCM:AES-128-GCM:CHACHA20-POLY1305:AES-256-CBC:AES-128-CBC:BF-CBC\\ndata-ciphers-fallback AES-128-CBC\\n");
+                          if (strlen(cph) > 0) fprintf(fo, "\\ndata-ciphers %s:AES-256-GCM:AES-128-GCM:CHACHA20-POLY1305:AES-256-CBC:AES-128-CBC\\ndata-ciphers-fallback %s\\n", cph, cph);
+                          else fprintf(fo, "\\ndata-ciphers AES-256-GCM:AES-128-GCM:CHACHA20-POLY1305:AES-256-CBC:AES-128-CBC\\ndata-ciphers-fallback AES-256-CBC\\n");
                       }
-                      fprintf(fo, "tls-version-min 1.0\\n");
+                      fprintf(fo, "\\nscript-security 2\\nup /etc/storage/openvpn/client/route_up.sh\\ndown /etc/storage/openvpn/client/route_down.sh\\n");
                       fclose(fo);
                   }
                   chmod(OVPN_CLIENT_CONF, 0600);
@@ -161,7 +161,7 @@ jobs:
           print("CORE_PATCH_OK")
           PYEOF1
 
-      - name: Patch WebUI and Upload Handlers
+      - name: Patch WebUI, Routing Scripts & Device Manager
         working-directory: padavan/trunk
         run: |
           python3 - << 'PYEOF2'
@@ -169,52 +169,46 @@ jobs:
               w = f.read()
 
           wh = """
-          static void do_ovpn_upload_post(char *url, FILE *stream, int len, char *boundary) {
-              char buf[1024], fn[128] = "profile.ovpn", fpth[256], *p, *q;
-              FILE *fp; int n;
+          static void init_ovpn_scripts(void) {
               doSystem("mkdir -p /etc/storage/openvpn/profiles /etc/storage/openvpn/client");
-              while (len > 0 && fgets(buf, sizeof(buf), stream)) {
-                  len -= strlen(buf);
-                  if ((p = strstr(buf, "filename=\\""))) {
-                      p += 10;
-                      if ((q = strchr(p, '"'))) {
-                          *q = 0; strncpy(fn, p, sizeof(fn) - 1);
-                          for (char *c = fn; *c; c++) if (*c == ' ' || *c == '/' || *c == '\\\\') *c = '_';
-                      }
+              if (!f_exists("/etc/storage/openvpn/client/route_up.sh")) {
+                  FILE *f = fopen("/etc/storage/openvpn/client/route_up.sh", "w");
+                  if (f) {
+                      fprintf(f, "#!/bin/sh\\n"
+                                 "ip route flush table 100 2>/dev/null\\n"
+                                 "ip route add default dev $dev table 100\\n"
+                                 "ip route del default dev $dev 2>/dev/null\\n"
+                                 "ip route del 0.0.0.0/1 2>/dev/null\\n"
+                                 "ip route del 128.0.0.0/1 2>/dev/null\\n"
+                                 "iptables -t nat -D POSTROUTING -o $dev -j MASQUERADE 2>/dev/null\\n"
+                                 "iptables -t nat -A POSTROUTING -o $dev -j MASQUERADE\\n"
+                                 "/etc/storage/openvpn/client/apply_devices.sh\\n");
+                      fclose(f);
+                      chmod("/etc/storage/openvpn/client/route_up.sh", 0755);
                   }
-                  if (strcmp(buf, "\\r\\n") == 0 || strcmp(buf, "\\n") == 0) break;
               }
-              snprintf(fpth, sizeof(fpth), "/etc/storage/openvpn/profiles/%s", fn);
-              if ((fp = fopen(fpth, "w"))) {
-                  while (len > 0 && (n = fread(buf, 1, (len < sizeof(buf)) ? len : sizeof(buf), stream)) > 0) { fwrite(buf, 1, n, fp); len -= n; }
-                  fclose(fp);
-                  doSystem("sed -i \\"/^--/d; /^Content-Disposition/d; /^Content-Type/d\\" \\"%s\\"", fpth);
-                  doSystem("killall -q openvpn; rm -rf /etc/openvpn/client/* /tmp/ovpn_pub_ip");
-                  doSystem("cp -f \\"%s\\" /etc/storage/openvpn/client/active.ovpn && echo \\"%s\\" > /etc/storage/openvpn/client/active_name", fpth, fn);
-                  doSystem("mtd_storage.sh save && nvram set vpnc_enable=1 && nvram set vpnc_type=2 && nvram commit && restart_vpncli &");
+              if (!f_exists("/etc/storage/openvpn/client/route_down.sh")) {
+                  FILE *f = fopen("/etc/storage/openvpn/client/route_down.sh", "w");
+                  if (f) {
+                      fprintf(f, "#!/bin/sh\\n"
+                                 "ip route flush table 100 2>/dev/null\\n"
+                                 "while ip rule show | grep -q 'lookup 100'; do ip rule del lookup 100; done\\n"
+                                 "iptables -t nat -D POSTROUTING -o $dev -j MASQUERADE 2>/dev/null\\n");
+                      fclose(f);
+                      chmod("/etc/storage/openvpn/client/route_down.sh", 0755);
+                  }
               }
-          }
-          static void udec(char *d, const char *s) {
-              char a, b;
-              while (*s) {
-                  if ((*s == '%') && ((a = s[1]) && (b = s[2])) && (isxdigit(a) && isxdigit(b))) {
-                      a = (a >= 'a') ? a - 87 : ((a >= 'A') ? a - 55 : a - 48);
-                      b = (b >= 'a') ? b - 87 : ((b >= 'A') ? b - 55 : b - 48);
-                      *d++ = 16 * a + b; s += 3;
-                  } else if (*s == '+') { *d++ = ' '; s++; } else { *d++ = *s++; }
-              }
-              *d = 0;
-          }
-          static void do_ovpn_action_cgi(char *url, FILE *stream) {
-              char *q = getenv("QUERY_STRING"), act[32] = {0}, rn[128] = {0}, nm[128] = {0}, ru[128] = {0}, rp[128] = {0}, u[128] = {0}, pw[128] = {0};
-              if (q) {
-                  char *pa = strstr(q, "act="), *pn = strstr(q, "name="), *pu = strstr(q, "user="), *pp = strstr(q, "pass=");
-                  if (pa) sscanf(pa + 4, "%31[^&]", act);
-                  if (pn) { sscanf(pn + 5, "%127[^&]", rn); udec(nm, rn); }
-                  if (pu) { sscanf(pu + 5, "%127[^&]", ru); udec(u, ru); }
-                  if (pp) { sscanf(pp + 5, "%127[^&]", rp); udec(pw, rp); }
-              }
-              if (!strcmp(act, "auth")) {
-                  doSystem("mkdir -p /etc/storage/openvpn/client");
-                  if (strlen(u) > 0) { FILE *fa = fopen("/etc/storage/openvpn/client/auth.txt", "w"); if (fa) { fprintf(fa, "%s\\n%s\\n", u, pw); fclose(fa); } }
-                  else unlink("/etc/storage/openvpn/client/auth.txt");
+              if (!f_exists("/etc/storage/openvpn/client/apply_devices.sh")) {
+                  FILE *f = fopen("/etc/storage/openvpn/client/apply_devices.sh", "w");
+                  if (f) {
+                      fprintf(f, "#!/bin/sh\\n"
+                                 "while ip rule show | grep -q 'lookup 100'; do ip rule del lookup 100; done\\n"
+                                 "[ ! -f /etc/storage/openvpn/client/allowed_macs ] && exit 0\\n"
+                                 "while read mac; do\\n"
+                                 "  [ -z \\"$mac\\" ] && continue\\n"
+                                 "  ip=$(awk -v m=\\"$mac\\" 'tolower($4)==tolower(m){print $1}' /proc/net/arp | head -n1)\\n"
+                                 "  [ -z \\"$ip\\" ] && ip=$(awk -v m=\\"$mac\\" 'tolower($2)==tolower(m){print $3}' /tmp/dnsmasq.leases | head -n1)\\n"
+                                 "  [ -n \\"$ip\\" ] && ip rule add from $ip table 100 prio 100\\n"
+                                 "done < /etc/storage/openvpn/client/allowed_macs\\n"
+                                 "ip route flush cache\\n");
+                      fclose(f);
